@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.log
+*.xlsx
+/4_Results/
+simulation/
+psf/
+session[0-9]*/
+**/Result_OTA2S.txt
+**/OTA2S_circuit_params.txt

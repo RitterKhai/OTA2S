@@ -1,0 +1,53 @@
+;; ============================================================================
+;; Netlist OTA2S_TB and OTA2S_SR_TB the way ADE L does, from Ocean in batch mode.
+;; Run with: run_batch.sh ocean ota2s_netlist.ocn
+;; Each netlist is written to ~/simulation/<CELL>/spectre/schematic/netlist/
+;; (ADE L default project directory). The design netlist is the file "netlist"
+;; in that folder; createNetlist returns the path to "input.scs", the full deck.
+;; Values: the starting design of the [1]/[2] problem (all W = 0.6 um, L = 60 nm,
+;; CC = 60 fF, IB = 25 uA) at VDD = 1.1 V, VCM = 0.75 V, CL = 200 fF; slew-rate
+;; step 0.6 V -> 0.9 V (inside the 0.6-1.0 V input range of [1]).
+;; ============================================================================
+(procedure setVars()
+  desVar("W12_1" 600n)
+  desVar("L12_1" 60n)
+  desVar("W34_1" 600n)
+  desVar("L34_1" 60n)
+  desVar("W56_1" 600n)
+  desVar("L56_1" 60n)
+  desVar("W7_1" 600n)
+  desVar("L7_1" 60n)
+  desVar("W8_1" 600n)
+  desVar("L8_1" 60n)
+  desVar("CC_1" 60f)
+  desVar("IB_1" 25u)
+  desVar("VDD_1" 1.1)
+  desVar("VCM_1" 750m)
+  desVar("CL_1" 200f)
+  desVar("VSLO_1" 600m)
+  desVar("VSHI_1" 900m)
+)
+
+simulator('spectre)
+
+;; ---- OTA2S_TB: DC operating point, AC, noise ----
+design("HK261_04" "OTA2S_TB" "schematic")
+setVars()
+analysis('dc ?saveOppoint t)
+analysis('ac ?start "1" ?stop "10G" ?dec "20")
+analysis('noise ?start "1" ?stop "10G" ?dec "20" ?p "/vout" ?n "/gnd!" ?oprobe "" ?iprobe "/VINP")
+temp(27)
+netFile = createNetlist(?recreateAll t ?display nil)
+printf("NETLIST_FILE %L\n" netFile)
+
+;; ---- OTA2S_SR_TB: transient (slew rate) ----
+design("HK261_04" "OTA2S_SR_TB" "schematic")
+setVars()
+delete('analysis 'dc)
+delete('analysis 'ac)
+delete('analysis 'noise)
+analysis('tran ?stop "110n" ?maxstep "20p")
+temp(27)
+netFile = createNetlist(?recreateAll t ?display nil)
+printf("NETLIST_FILE %L\n" netFile)
+exit()

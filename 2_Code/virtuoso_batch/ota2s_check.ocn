@@ -1,0 +1,73 @@
+;; ============================================================================
+;; OTA2S_TB check: run DC + AC on the ADE L netlist, TT corner, one design,
+;; and print the measurements plus each transistor's region and Vds - Vdsat.
+;; Run with: run_batch.sh ocean ota2s_check.ocn
+;; Design below: [1] Table II (Rashid & Nambath 2022) at the [1]/[2] conditions.
+;; Itotal = Id(M5) + Id(M6) + Id(M7).
+;; ============================================================================
+(procedure safeNum(x)
+  if( numberp(x) then x else -1.0 )
+)
+
+simulator( 'spectre )
+design( strcat(getShellEnvVar("HOME") "/simulation/OTA2S_TB/spectre/schematic/netlist/netlist") )
+resultsDir( strcat(getShellEnvVar("HOME") "/batch_build/sim_OTA2S") )
+modelFile(
+  list(list(getShellEnvVar("OTA2S_MODEL_PATH") "tt_lib"))
+)
+
+desVar( "W12_1" 266n )
+desVar( "L12_1" 60n )
+desVar( "W34_1" 783n )
+desVar( "L34_1" 60n )
+desVar( "W56_1" 126n )
+desVar( "L56_1" 60n )
+desVar( "W7_1" 191n )
+desVar( "L7_1" 60n )
+desVar( "W8_1" 1.115u )
+desVar( "L8_1" 60n )
+desVar( "CC_1" 60f )
+desVar( "IB_1" 29.7u )
+desVar( "VDD_1" 1.1 )
+desVar( "VCM_1" 750m )
+desVar( "CL_1" 200f )
+
+analysis( 'dc ?saveOppoint t )
+analysis( 'ac ?start "1" ?stop "10G" ?dec "20" )
+envOption( 'analysisOrder list("dc" "ac") )
+temp( 27 )
+run()
+
+;; DC operating point: region 2 = saturation, for all eight transistors
+printf("REGION M1..M8 %L\n" list(OP("/M1" "region") OP("/M2" "region") OP("/M3" "region") OP("/M4" "region") OP("/M5" "region") OP("/M6" "region") OP("/M7" "region") OP("/M8" "region")))
+foreach(dev list("/M1" "/M2" "/M3" "/M4" "/M5" "/M6" "/M7" "/M8")
+  printf("MARGIN %s region=%L vds=%L vdsat=%L\n" dev OP(dev "region") OP(dev "vds") OP(dev "vdsat")))
+cond = if( (OP("/M1" "region") == 2) && (OP("/M2" "region") == 2) &&
+           (OP("/M3" "region") == 2) && (OP("/M4" "region") == 2) &&
+           (OP("/M5" "region") == 2) && (OP("/M6" "region") == 2) &&
+           (OP("/M7" "region") == 2) && (OP("/M8" "region") == 2)
+         then 1 else 0 )
+Itotal = safeNum( abs(OP("/M5" "id")) + abs(OP("/M6" "id")) + abs(OP("/M7" "id")) )   ;; tail + bias ref + 2nd-stage CS
+printf("COND %d\n" cond)
+printf("ITOTAL_A %g\n" Itotal)
+
+;; AC: open-loop gain, unity-gain frequency, phase margin
+Av = VF("/vout") / VF("/vinp")
+Gain = safeNum( value( dB20(Av) 1 ) )
+if( Gain > 0 then
+    UGB = safeNum( unityGainFreq( Av ) )
+    PM  = safeNum( phaseMargin( Av ) )
+  else
+    UGB = 0.0
+    PM  = 0.0 )
+F3dB = safeNum( bandwidth( Av 3 "low" ) )
+
+;; phase at 1 Hz and at UGB, to check the phase-margin value by hand
+printf("PHASE_1Hz_deg %g\n" safeNum( value( phase(Av) 1 ) ))
+printf("PHASE_UGB_deg %g\n" safeNum( value( phase(Av) UGB ) ))
+printf("GAIN_dB %g\n" Gain)
+printf("UGB_Hz %g\n" UGB)
+printf("PM_deg %g\n" PM)
+printf("F3dB_Hz %g\n" F3dB)
+printf("CHECK_DONE\n")
+exit()

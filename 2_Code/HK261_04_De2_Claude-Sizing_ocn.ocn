@@ -1,0 +1,206 @@
+;; =====================================================================
+;; HK261_04_De2_Claude-Sizing_ocn.ocn - Ocean script for OTA2S
+;; (two-stage Miller OTA, library HK261_04, tsmcN65 nch_lvt/pch_lvt).
+;; Based on OTA5T_ocn.ocn of the course sample.
+;; Two ADE L netlists in the default project directory ~/simulation
+;; (created by virtuoso_batch/ota2s_netlist.ocn):
+;;   OTA2S_TB     DC point (DC-only unity feedback), AC open-loop gain, noise
+;;   OTA2S_SR_TB  unity-gain buffer with a pulse input, transient -> slew rate
+;; Python writes OTA2S_circuit_params.txt -> this script runs Spectre twice
+;; -> writes Result_OTA2S.txt (one value per line) -> Python reads it.
+;; Run from the folder that holds this file:
+;;     ocean -nograph -restore HK261_04_De2_Claude-Sizing_ocn.ocn
+;;
+;; Input, one value per line, SI units:
+;;   W12 L12 W34 L34 W56 L56 W7 L7 W8 L8 CC IB VDD VCM CL CORNER TEMP VSLO VSHI
+;;   (CORNER is a model section of toplevel.scs: tt_lib, ff_lib, ss_lib, fs_lib, sf_lib;
+;;    VSLO/VSHI are the low and high levels of the slew-rate input step)
+;; Output, one value per line:
+;;   cond Itotal Gain UGB PM F3dB Vout SRrise SRfall Noise Regions
+;;   (SR in V/s, 10-90 %; Noise = input-referred noise at 1 MHz in V/sqrt(Hz);
+;;    Regions = 8-digit region code of M1..M8, 2 = saturation)
+;; The AC source is on vinp, the non-inverting input (M2 gate), so
+;; vout/vinp has 0 deg phase at DC and phaseMargin() needs no correction.
+;; =====================================================================
+
+;; ---- Helper: a measurement that fails returns nil -> write -1 instead
+(procedure safeNum(x)
+  if( numberp(x) then x else -1.0 )
+)
+
+;; ---- Helper: 10-90 % slew rate of one edge of waveform w.
+;; tA: a time just before the edge, tB: a time when the output has settled.
+(procedure edgeSlew(w tA tB dir)
+  let((seg v0 v1 t10 t90)
+    seg = clip(w tA tB)
+    v0 = value(w tA)
+    v1 = value(w tB)
+    if( seg && numberp(v0) && numberp(v1) && abs(v1 - v0) > 1e-3
+      then
+        t10 = cross(seg v0 + 0.1 * (v1 - v0) 1 dir)
+        t90 = cross(seg v0 + 0.9 * (v1 - v0) 1 dir)
+        if( numberp(t10) && numberp(t90) && t90 > t10
+          then 0.8 * abs(v1 - v0) / (t90 - t10)
+          else -1.0 )
+      else -1.0 )
+  ))
+
+;; ---- Helper: set every design variable (both netlists use the same names)
+(procedure setVars()
+  desVar( "W12_1" W12_var )
+  desVar( "L12_1" L12_var )
+  desVar( "W34_1" W34_var )
+  desVar( "L34_1" L34_var )
+  desVar( "W56_1" W56_var )
+  desVar( "L56_1" L56_var )
+  desVar( "W7_1"  W7_var  )
+  desVar( "L7_1"  L7_var  )
+  desVar( "W8_1"  W8_var  )
+  desVar( "L8_1"  L8_var  )
+  desVar( "CC_1"  CC_var  )
+  desVar( "IB_1"  IB_var  )
+  desVar( "VDD_1" VDD_var )
+  desVar( "VCM_1" VCM_var )
+  desVar( "CL_1"  CL_var  )
+  desVar( "VSLO_1" VSLO_var )
+  desVar( "VSHI_1" VSHI_var )
+)
+
+;; ---- Procedure 1: read the design variables and set up the simulator
+(procedure khoitao()
+  workDir = getWorkingDir()              ;; folder where ocean was started
+  ;; >>> change this line if your ADE L project directory is not ~/simulation
+  simDir = strcat(getShellEnvVar("HOME") "/simulation")
+  modelPath = getShellEnvVar("OTA2S_MODEL_PATH")
+
+  ;; read the variables in EXACTLY the order Python wrote them
+  fin = infile("./OTA2S_circuit_params.txt")
+  fscanf(fin "\n%s" W12_var)
+  fscanf(fin "\n%s" L12_var)
+  fscanf(fin "\n%s" W34_var)
+  fscanf(fin "\n%s" L34_var)
+  fscanf(fin "\n%s" W56_var)
+  fscanf(fin "\n%s" L56_var)
+  fscanf(fin "\n%s" W7_var)
+  fscanf(fin "\n%s" L7_var)
+  fscanf(fin "\n%s" W8_var)
+  fscanf(fin "\n%s" L8_var)
+  fscanf(fin "\n%s" CC_var)
+  fscanf(fin "\n%s" IB_var)
+  fscanf(fin "\n%s" VDD_var)
+  fscanf(fin "\n%s" VCM_var)
+  fscanf(fin "\n%s" CL_var)
+  fscanf(fin "\n%s" CORNER_var)
+  fscanf(fin "\n%s" TEMP_var)
+  fscanf(fin "\n%s" VSLO_var)
+  fscanf(fin "\n%s" VSHI_var)
+  close(fin)
+  simulator( 'spectre )
+)
+
+;; ---- Procedure 2: OTA2S_TB - DC operating point, AC, noise
+(procedure chay_ac()
+  design(     strcat(simDir "/OTA2S_TB/spectre/schematic/netlist/netlist") )
+  resultsDir( strcat(workDir "/sim_OTA2S") )   ;; do NOT end this path with "psf"
+  modelFile( list(modelPath CORNER_var) )
+  setVars()
+  analysis( 'dc ?saveOppoint t )
+  analysis( 'ac ?start "1" ?stop "10G" ?dec "20" )
+  analysis( 'noise ?start "1" ?stop "10G" ?dec "20" ?p "/vout" ?n "/gnd!" ?oprobe "" ?iprobe "/VINP" )
+  envOption( 'analysisOrder list("dc" "ac" "noise") )
+  temp( atof(TEMP_var) )
+  run()
+
+  ;; DC operating point: region 2 = saturation, for all eight transistors
+  if( (OP("/M1" "region") == 2) && (OP("/M2" "region") == 2) &&
+      (OP("/M3" "region") == 2) && (OP("/M4" "region") == 2) &&
+      (OP("/M5" "region") == 2) && (OP("/M6" "region") == 2) &&
+      (OP("/M7" "region") == 2) && (OP("/M8" "region") == 2)
+    then cond = 1 else cond = 0 )
+
+  ;; operating region of M1..M8 as an 8-digit code (0 off, 1 triode, 2 saturation,
+  ;; 3 subthreshold, 4 breakdown; 9 = not available), e.g. "33222222"
+  Regions = ""
+  foreach(dev list("/M1" "/M2" "/M3" "/M4" "/M5" "/M6" "/M7" "/M8")
+    r = OP(dev "region")
+    Regions = strcat(Regions if(numberp(r) then sprintf(nil "%d" r) else "9")))
+
+  ;; supply current: tail (M5) + bias branch (M6) + second stage (M7)
+  i5 = OP("/M5" "id")
+  i6 = OP("/M6" "id")
+  i7 = OP("/M7" "id")
+  if( numberp(i5) && numberp(i6) && numberp(i7)
+    then Itotal = abs(i5) + abs(i6) + abs(i7)
+    else Itotal = -1.0 )
+  Vout = safeNum( VDC("/vout") )             ;; DC output level
+
+  ;; AC: open-loop gain, unity-gain frequency, phase margin, -3 dB bandwidth
+  vo = VF("/vout")
+  vi = VF("/vinp")
+  if( vo && vi then
+      Av = vo / vi
+      Gain = safeNum( value( dB20(Av) 1 ) )
+      if( Gain > 0 then
+          UGB = safeNum( unityGainFreq( Av ) )
+          PM  = safeNum( phaseMargin( Av ) )
+        else
+          UGB = 0.0
+          PM  = 0.0 )
+      F3dB = safeNum( bandwidth( Av 3 "low" ) )
+    else
+      Gain = -1.0
+      UGB = -1.0
+      PM = -1.0
+      F3dB = -1.0 )
+
+  ;; noise: input-referred noise density at 1 MHz (V/sqrt(Hz))
+  inoise = getData("in" ?result 'noise)
+  Noise = if( inoise then safeNum( value(inoise 1e6) ) else -1.0 )
+)
+
+;; ---- Procedure 3: OTA2S_SR_TB - transient of the unity-gain buffer, slew rate
+;; input step VSLO -> VSHI at 10 ns, back to VSLO at 60.1 ns (edges 100 ps)
+(procedure chay_sr()
+  delete( 'analysis 'dc )
+  delete( 'analysis 'ac )
+  delete( 'analysis 'noise )
+  design(     strcat(simDir "/OTA2S_SR_TB/spectre/schematic/netlist/netlist") )
+  resultsDir( strcat(workDir "/sim_OTA2S_SR") )
+  modelFile( list(modelPath CORNER_var) )
+  setVars()
+  analysis( 'tran ?stop "110n" ?maxstep "20p" )
+  envOption( 'analysisOrder list("tran") )
+  temp( atof(TEMP_var) )
+  run()
+  w = VT("/vout")
+  if( w
+    then
+      SRrise = edgeSlew(w 9e-9 59e-9 'rising)
+      SRfall = edgeSlew(w 59e-9 109e-9 'falling)
+    else
+      SRrise = -1.0
+      SRfall = -1.0 )
+)
+
+;; ---- Procedure 4: write one value per line, in a fixed order known to Python
+(procedure ghi()
+  fout = outfile("./Result_OTA2S.txt")
+  fprintf(fout "%d\n" cond)
+  fprintf(fout "%e\n" Itotal)
+  fprintf(fout "%f\n" Gain)
+  fprintf(fout "%e\n" UGB)
+  fprintf(fout "%f\n" PM)
+  fprintf(fout "%e\n" F3dB)
+  fprintf(fout "%f\n" Vout)
+  fprintf(fout "%e\n" SRrise)
+  fprintf(fout "%e\n" SRfall)
+  fprintf(fout "%e\n" Noise)
+  fprintf(fout "%s\n" Regions)
+  close(fout)
+)
+
+khoitao()
+chay_ac()
+chay_sr()
+ghi()
+exit()
